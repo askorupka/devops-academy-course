@@ -51,4 +51,5 @@ jobs:
           IMAGE="$REGISTRY/$REPOSITORY:$IMAGE_TAG" 
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
-        
+
+#
