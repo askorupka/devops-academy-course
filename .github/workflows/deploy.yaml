@@ -51,5 +51,75 @@ jobs:
           IMAGE="$REGISTRY/$REPOSITORY:$IMAGE_TAG" 
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
+      
+      - name: Test SSM connection
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+        run: |
+          aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --parameters 'commands=["echo Hello from GitHub Actions","docker --version"]'
 
-##
+
+      - name: Deploy Todo App to EC2
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          IMAGE="$REGISTRY/$REPOSITORY:$IMAGE_TAG"
+
+          cat > deploy.sh <<EOF
+          #!/bin/bash
+          set -eu
+
+          echo "Logging into ECR..."
+          aws ecr get-login-password --region "$AWS_REGION" | \
+            docker login --username AWS \
+              --password-stdin "$REGISTRY"
+
+          echo "Pulling Docker image..."
+          docker pull "$IMAGE"
+
+          echo "Removing old container..."
+          docker rm -f todo-app || true
+
+          echo "Starting new container..."
+          docker run -d \
+            --name todo-app \
+            --restart unless-stopped \
+            -p 5000:5000 \
+            "$IMAGE"
+
+          echo "Checking containers..."
+          docker ps
+          EOF
+
+          jq -n --rawfile script deploy.sh \
+            '{commands: [$script]}' > parameters.json
+
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --parameters file://parameters.json \
+            --query 'Command.CommandId' \
+            --output text)
+
+          aws ssm wait command-executed \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$INSTANCE_ID" || true
+
+          aws ssm get-command-invocation \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$INSTANCE_ID"
+
+          STATUS=$(aws ssm get-command-invocation \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$INSTANCE_ID" \
+            --query Status \
+            --output text)
+
+          test "$STATUS" = "Success"
